@@ -1,0 +1,121 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dockerhub:
+        description: Publish ContentService to DockerHub
+        type: boolean
+        default: true
+      serverless:
+        description: Deploy UsersService to Yandex Cloud
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Required CI
+    uses: ./.github/workflows/ci.yml
+
+  dockerhub:
+    name: DockerHub / content
+    needs: ci
+    if: github.event_name == 'push' || inputs.dockerhub
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate credentials
+        run: |
+          test -n "$DOCKERHUB_USERNAME" || { echo 'Missing DOCKERHUB_USERNAME'; exit 1; }
+          test -n "$DOCKERHUB_TOKEN" || { echo 'Missing DOCKERHUB_TOKEN'; exit 1; }
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - name: Publish latest and immutable commit tag
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: content_service/Dockerfile
+          target: runtime
+          push: true
+          tags: |
+            ${{ env.DOCKERHUB_USERNAME }}/miar-content:latest
+            ${{ env.DOCKERHUB_USERNAME }}/miar-content:sha-${{ github.sha }}
+          cache-from: type=gha,scope=content
+          cache-to: type=gha,mode=max,scope=content
+      - name: Verify the published manifest
+        run: docker buildx imagetools inspect "$DOCKERHUB_USERNAME/miar-content:sha-$GITHUB_SHA"
+      - name: Pull and run the published image with MongoDB
+        env:
+          IMAGE: ${{ env.DOCKERHUB_USERNAME }}/miar-content:sha-${{ github.sha }}
+        run: bash ci/check_content_image.sh
+
+  serverless:
+    name: Yandex Cloud / users
+    needs: ci
+    if: github.event_name == 'push' || inputs.serverless
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      YC_SA_KEY: ${{ secrets.YC_SA_KEY }}
+      YC_FOLDER_ID: ${{ secrets.YC_FOLDER_ID }}
+      YC_REGISTRY_ID: ${{ secrets.YC_REGISTRY_ID }}
+      YC_CONTAINER_ID: ${{ secrets.YC_CONTAINER_ID }}
+      YC_SA_ID: ${{ secrets.YC_SA_ID }}
+      USERS_DB_URL: ${{ secrets.USERS_DB_URL }}
+      YC_NETWORK_ID: ${{ secrets.YC_NETWORK_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          for name in YC_SA_KEY YC_FOLDER_ID YC_REGISTRY_ID YC_CONTAINER_ID YC_SA_ID USERS_DB_URL; do
+            test -n "${!name}" || { echo "Missing $name"; exit 1; }
+          done
+      - name: Install official Yandex Cloud CLI
+        run: |
+          curl --fail --silent --show-error --location \
+            https://storage.yandexcloud.net/yandexcloud-yc/install.sh -o "$RUNNER_TEMP/install-yc.sh"
+          bash "$RUNNER_TEMP/install-yc.sh" -n
+          echo "$HOME/yandex-cloud/bin" >> "$GITHUB_PATH"
+      - name: Configure service-account authentication
+        shell: bash
+        run: |
+          umask 077
+          printf '%s' "$YC_SA_KEY" > "$RUNNER_TEMP/yc-key.json"
+          yc config profile create miar-ci
+          yc config set service-account-key "$RUNNER_TEMP/yc-key.json"
+          yc config set folder-id "$YC_FOLDER_ID"
+      - uses: docker/setup-buildx-action@v3
+      - name: Authenticate to Container Registry
+        run: yc iam create-token | docker login cr.yandex --username iam --password-stdin
+      - name: Publish UsersService to Container Registry
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: users_service/Dockerfile
+          target: runtime
+          push: true
+          tags: cr.yandex/${{ env.YC_REGISTRY_ID }}/miar-users:sha-${{ github.sha }}
+          cache-from: type=gha,scope=users
+          cache-to: type=gha,mode=max,scope=users
+      - name: Deploy and verify revision
+        run: bash ci/deploy_users.sh
+      - name: Remove temporary authentication file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/yc-key.json"

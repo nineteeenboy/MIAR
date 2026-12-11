@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: Build and test / ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [users, content, interaction, community, messenger, moderation]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}_service/Dockerfile
+          target: runtime
+          load: true
+          tags: miar-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Build unit-test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}_service/Dockerfile
+          target: tests
+          load: true
+          tags: miar-${{ matrix.service }}-tests:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+      - name: Run unit tests without network
+        env:
+          SERVICE: ${{ matrix.service }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          files=("tests/unit/test_${SERVICE}_unit.py")
+          if [[ "$SERVICE" == users ]]; then
+            files+=(tests/unit/test_common_unit.py tests/unit/test_security_unit.py)
+          fi
+          docker run --rm --network none \
+            --volume "$PWD/test-results:/results" \
+            "miar-${SERVICE}-tests:${GITHUB_SHA}" \
+            python -m pytest -c tests/unit/pytest.ini --confcutdir=tests/unit \
+            "${files[@]}" -v --tb=short --color=no \
+            --junitxml="/results/${SERVICE}.xml"
+      - name: Save JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.service }}
+          path: test-results/${{ matrix.service }}.xml
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Show test results
+        if: always()
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: python ci/junit_summary.py "test-results/${SERVICE}.xml"

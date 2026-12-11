@@ -1,4 +1,4 @@
-"""Практика 9: backend introspection в Keycloak и проверка ролей."""
+"""Backend introspection в Keycloak и проверка ролей."""
 import os
 import time
 from contextvars import ContextVar
