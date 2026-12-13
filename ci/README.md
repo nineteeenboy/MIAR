@@ -3,7 +3,9 @@
 ## Конвейер
 
 `ci.yml` запускается при push в рабочие ветки, pull request и вручную.
-`cd.yml` запускается при push в `main` или вручную и сначала вызывает тот же CI.
+`cd.yml` запускается при push в `main` и `practices-9-10` или вручную и сначала
+вызывает тот же CI. Push в рабочую ветку публикует только DockerHub; облачный
+этап выполняется для `main` или по флажку `serverless` при ручном запуске.
 Матрица собирает production-образы всех шести микросервисов и запускает unit-тесты
 в стадии `tests` соответствующего Dockerfile. Стадии имеют общую базу Python и
 зависимости. Production-стадия `runtime` содержит только свой сервис и `common`.
@@ -24,6 +26,8 @@ ContentService публикуется в `<DOCKERHUB_USERNAME>/miar-content` с 
 Временные контейнеры и сеть удаляются по завершении проверки.
 
 UsersService публикуется в `cr.yandex/<YC_REGISTRY_ID>/miar-users` с SHA-тегом.
+Для совместимости с Container Registry сборка `linux/amd64` выполняется без
+дополнительных provenance/SBOM-манифестов (`provenance: false`, `sbom: false`).
 Скрипт `deploy_users.sh` создаёт ревизию существующего Serverless Container:
 1 vCPU, 512 МБ RAM, concurrency 4, timeout 15 секунд. Uvicorn читает облачный
 `PORT` (локально по умолчанию 8000). Данные сохраняются во внешней PostgreSQL.
