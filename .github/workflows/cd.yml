@@ -2,7 +2,7 @@ name: CD
 
 on:
   push:
-    branches: [main]
+    branches: [main, practices-9-10]
   workflow_dispatch:
     inputs:
       dockerhub:
@@ -68,7 +68,7 @@ jobs:
   serverless:
     name: Yandex Cloud / users
     needs: ci
-    if: github.event_name == 'push' || inputs.serverless
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.serverless)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
